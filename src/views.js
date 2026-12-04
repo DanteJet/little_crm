@@ -91,7 +91,10 @@ export function scheduleCalendar(lessons, view, currentDate = new Date(), option
     return `<div class="calendar-day${isToday ? ' is-today' : ''}"><div class="calendar-date"><span>${dayRu(day)}</span>${view === 'month' ? `<small>${monthTitleRu(day)}</small>` : ''}</div><div class="calendar-items">${dayLessons.length ? dayLessons.map((l) => {
       const comment = String(l.comment || '').trim();
       const actions = l.editable ? `<div class="lesson-actions"><a class="action-btn edit" href="/admin/lessons/${l.id}/edit">Правка</a><form class="inline" method="post" action="/admin/lessons/${l.id}/delete"><button class="action-btn danger" onclick="return confirm('Удалить занятие?')">Удалить</button></form></div>` : '';
-      return `<article class="lesson-card"${comment && !anonymize ? ` title="${html(comment)}"` : ''}><strong>${lessonTimeRu(l.starts_at)} · ${l.duration_minutes} мин.</strong><span>${anonymize ? `${l.count} чел.` : html(l.students || 'без учеников')}</span>${anonymize ? '' : `<em>${l.count} чел.${comment ? ' · есть комментарий' : ''}</em>`}${actions}</article>`;
+      const start = lessonTimeRu(l.starts_at);
+      const time = l.is_individual ? `${start}–${lessonTimeRu(new Date(l.starts_at).getTime() + l.duration_minutes * 60_000)}` : start;
+      const booked = l.is_individual ? '<span class="pill partial">Время занято</span><span>Индивидуальное занятие</span>' : '';
+      return `<article class="lesson-card"${comment && !anonymize ? ` title="${html(comment)}"` : ''}><strong>${time} · ${l.duration_minutes} мин.</strong>${booked}<span>${anonymize ? `${l.count} чел.` : html(l.students || 'без учеников')}</span>${anonymize ? '' : `<em>${l.count} чел.${comment ? ' · есть комментарий' : ''}</em>`}${actions}</article>`;
     }).join('') : '<p class="muted">Нет занятий</p>'}</div></div>`;
   }).join('');
 
@@ -100,7 +103,7 @@ export function scheduleCalendar(lessons, view, currentDate = new Date(), option
 
 export function layout({ title, user, body }) {
   const nav = user ? `<nav class="nav"><a href="/">Главная</a>${user.role === 'admin' ? '<a href="/admin">Расписание</a><a href="/admin/students">Ученики</a><a href="/admin/subscriptions">Абонементы</a><a href="/admin/membership-types">Типы абонементов</a><a href="/admin/admins">Администраторы</a><a href="/admin/students/new">Добавить ученика</a>' : '<a href="/student">Кабинет</a><a href="/student/schedule">Моё расписание</a><a href="/student/payments">Оплата</a>'}<form method="post" action="/logout"><button class="ghost">Выйти</button></form></nav>` : `<nav class="nav"><a href="/">Главная</a><a class="button" href="/login">Вход</a></nav>`;
-  return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${html(title)} · Малыш Джон</title><link rel="stylesheet" href="/public/styles.css"><script defer src="/public/app.js"></script></head><body><header class="top"><div class="brand"><span class="logo"><img src="/img/logo_header.PNG" alt="Логотип Малыш Джон"></span><div><strong>Малыш Джон</strong><small>клуб стрельбы из лука</small></div></div>${nav}</header><main>${body}</main><footer>© ${formatClubDate('ru-RU', { year: 'numeric' }).format(new Date())} ООО Спортивный клуб "Малыш Джон", ОГРН 1253800007559, ИНН 3808292159, адрес: г. Иркутск, ул. Улан-Баторская, д. 2</footer></body></html>`;
+  return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${html(title)} · Малыш Джон</title><link rel="stylesheet" href="/public/styles.css"><script defer src="/public/app.js?v=2"></script></head><body><header class="top"><div class="brand"><span class="logo"><img src="/img/logo_header.PNG" alt="Логотип Малыш Джон"></span><div><strong>Малыш Джон</strong><small>клуб стрельбы из лука</small></div></div>${nav}</header><main>${body}</main><footer>© ${formatClubDate('ru-RU', { year: 'numeric' }).format(new Date())} ООО Спортивный клуб "Малыш Джон", ОГРН 1253800007559, ИНН 3808292159, адрес: г. Иркутск, ул. Улан-Баторская, д. 2</footer></body></html>`;
 }
 
 export function home({ user, publicLessons, membershipTypes: _membershipTypes }) {
@@ -286,8 +289,25 @@ export function studentPasswordForm({ user, error = '' }) {
   });
 }
 
-export function adminDashboard({ user, lessons, students, birthdays, view, currentDate = new Date(), todayDate = new Date() }) {
-  const options = students.map((s) => `<option value="${s.id}">${html(s.full_name)}</option>`).join('');
+function lessonFields(students, data, showRepeat = false) {
+  const linked = new Set(data.student_ids || []);
+  const options = students.map((s) => `<option value="${s.id}"${linked.has(s.id) ? ' selected' : ''}>${html(s.full_name)}</option>`).join('');
+  const selectedCount = students.filter((s) => linked.has(s.id)).length;
+  const requestedCount = Number(data.participant_count ?? selectedCount + (data.extra_participants ?? 0));
+  const count = Number.isSafeInteger(requestedCount) && requestedCount >= selectedCount ? requestedCount : selectedCount;
+  const repeat = showRepeat ? `<label class="check"><input type="checkbox" name="repeat_month" value="1"${data.repeat_month ? ' checked' : ''}> Заполнить на месяц по этому дню недели и времени</label>` : '';
+
+  return `<label>Дата и время</label>${dateTimePicker('starts_at', data.starts_at)}
+    <label>Длительность, минут<input type="number" name="duration_minutes" min="30" step="15" value="${html(data.duration_minutes || 60)}"></label>
+    <label>Ученики<select name="student_ids" multiple size="8" required>${options}</select></label>
+    <label>Количество участников<select name="participant_count"><option value="${count}">${count}</option></select></label>
+    <input type="hidden" name="is_individual" value="0">
+    <label class="check"><input type="checkbox" name="is_individual" value="1"${Number(data.is_individual) === 1 ? ' checked' : ''}> Индивидуальное занятие</label>
+    ${repeat}
+    <label>Комментарий<textarea name="comment">${html(data.comment)}</textarea></label>`;
+}
+
+export function adminDashboard({ user, lessons, students, birthdays, view, currentDate = new Date(), todayDate = new Date(), lessonDraft = {}, lessonError = '' }) {
   const current = view === 'month' ? clubMonthStartUtc(currentDate) : clubWeekStartUtc(currentDate);
   const previous = view === 'month' ? addClubMonths(current, -1) : addUtcDays(current, -7);
   const next = view === 'month' ? addClubMonths(current, 1) : addUtcDays(current, 7);
@@ -298,13 +318,38 @@ export function adminDashboard({ user, lessons, students, birthdays, view, curre
   const nextLabel = view === 'month' ? 'Следующий месяц' : 'Следующая неделя';
   const today = clubStartOfDayUtc(todayDate);
   const periodControls = `<div class="actions"><a class="button secondary" href="/admin?view=${view}&date=${isoDate(previous)}">← ${previousLabel}</a><a class="button secondary" href="/admin?view=${view}&date=${isoDate(today)}">${currentLabel}</a><a class="button secondary" href="/admin?view=${view}&date=${isoDate(next)}">${nextLabel} →</a></div>`;
-  return layout({ title: 'Администратор', user, body: `${birthdays.length ? `<div class="birthday">🎂 Скоро дни рождения: ${birthdays.map((s) => html(`${s.full_name} — ${dateRu(s.next_birthday)}`)).join(', ')}</div>` : ''}<section class="page-head"><div><h1>Расписание</h1><p>Календарь на ${periodName}: ${periodLabel}</p></div><div class="actions"><a class="button secondary" href="/admin?view=week&date=${isoDate(today)}">Неделя</a><a class="button secondary" href="/admin?view=month&date=${isoDate(today)}">Месяц</a><details class="add-lesson modal-details"><summary class="button">+ Добавить занятие</summary><div class="modal-backdrop"><article class="card lesson-modal"><div class="modal-head"><h2>Новое занятие</h2><span class="modal-close" aria-hidden="true">×</span></div><form class="form" method="post" action="/admin/lessons"><label>Дата и время</label>${dateTimePicker('starts_at')}<label>Длительность, минут<input type="number" name="duration_minutes" min="30" step="15" value="60"></label><label>Ученики<select name="student_ids" multiple size="8" required>${options}</select></label><label class="check"><input type="checkbox" name="repeat_month" value="1"> Заполнить на месяц по этому дню недели и времени</label><label>Комментарий<textarea name="comment"></textarea></label><button>Создать</button></form></article></div></details></div></section><section class="card schedule-card"><h2>${view === 'month' ? 'Месячный календарь' : 'Недельный календарь'}</h2>${periodControls}${scheduleCalendar(lessons.map((lesson) => ({ ...lesson, editable: true })), view, current, { todayDate: today })}</section>` });
+  const lessonModal = `<details class="add-lesson modal-details"${lessonError ? ' open' : ''}>
+    <summary class="button">+ Добавить занятие</summary>
+    <div class="modal-backdrop"><article class="card lesson-modal">
+      <div class="modal-head"><h2>Новое занятие</h2><span class="modal-close" aria-hidden="true">×</span></div>
+      ${lessonError ? `<p class="alert" role="alert">${html(lessonError)}</p>` : ''}
+      <form class="form" method="post" action="/admin/lessons" data-lesson-form>
+        ${lessonFields(students, lessonDraft, true)}
+        <button>Создать</button>
+      </form>
+    </article></div>
+  </details>`;
+  return layout({ title: 'Администратор', user, body: `${birthdays.length ? `<div class="birthday">🎂 Скоро дни рождения: ${birthdays.map((s) => html(`${s.full_name} — ${dateRu(s.next_birthday)}`)).join(', ')}</div>` : ''}<section class="page-head"><div><h1>Расписание</h1><p>Календарь на ${periodName}: ${periodLabel}</p></div><div class="actions"><a class="button secondary" href="/admin?view=week&date=${isoDate(today)}">Неделя</a><a class="button secondary" href="/admin?view=month&date=${isoDate(today)}">Месяц</a>${lessonModal}</div></section><section class="card schedule-card"><h2>${view === 'month' ? 'Месячный календарь' : 'Недельный календарь'}</h2>${periodControls}${scheduleCalendar(lessons.map((lesson) => ({ ...lesson, editable: true })), view, current, { todayDate: today })}</section>` });
 }
 
-export function lessonForm({ user, lesson, students }) {
-  const linked = new Set((lesson.student_ids || '').split(',').map(Number).filter(Boolean));
-  const options = students.map((s) => `<option value="${s.id}" ${linked.has(s.id) ? 'selected' : ''}>${html(s.full_name)}</option>`).join('');
-  return layout({ title: 'Редактировать занятие', user, body: `<section class="card narrow"><p><a href="/admin">← К расписанию</a></p><h1>Редактировать занятие</h1><form class="form" method="post" action="/admin/lessons/${lesson.id}/edit"><label>Дата и время</label>${dateTimePicker('starts_at', dtLocal(lesson.starts_at))}<label>Длительность, минут<input type="number" name="duration_minutes" min="30" step="15" value="${lesson.duration_minutes}"></label><label>Ученики<select name="student_ids" multiple size="8" required>${options}</select></label><label>Комментарий<textarea name="comment">${html(lesson.comment)}</textarea></label><button>Сохранить</button></form></section>` });
+export function lessonForm({ user, lesson, students, draft, error = '' }) {
+  const data = draft ?? {
+    ...lesson,
+    starts_at: dtLocal(lesson.starts_at),
+    student_ids: (lesson.student_ids || '').split(',').map(Number).filter(Boolean),
+  };
+  return layout({
+    title: 'Редактировать занятие',
+    user,
+    body: `<section class="card narrow">
+      <p><a href="/admin">← К расписанию</a></p><h1>Редактировать занятие</h1>
+      ${error ? `<p class="alert" role="alert">${html(error)}</p>` : ''}
+      <form class="form" method="post" action="/admin/lessons/${lesson.id}/edit" data-lesson-form>
+        ${lessonFields(students, data)}
+        <button>Сохранить</button>
+      </form>
+    </section>`,
+  });
 }
 
 export function studentsPage({ user, students }) {
@@ -328,7 +373,13 @@ export function studentDetails({ user, student, visits, payments }) {
   const visitRows = visits.map((v) => `<div class="history-row"><p>${dtRu(v.happened_at)} — ${html(v.note || 'Посещение по абонементу')}${v.admin_name ? ` <span class="muted">· Занятие проставил: ${html(v.admin_name)}</span>` : ''}</p><form class="inline" method="post" action="/admin/students/${student.id}/attendance/${v.id}/cancel"><button class="action-btn danger" onclick="return confirm('Отменить проставленное занятие?')">Отменить</button></form></div>`).join('');
   const remainingForm = `<form class="form compact" method="post" action="/admin/students/${student.id}/remaining"><input name="remaining_visits" type="number" min="0" step="1" placeholder="Остаток посещений" value="${student.remaining_visits ?? 0}" required><button>Обновить остаток без истории</button></form><p class="muted">Ручная корректировка меняет только счётчик абонемента и не добавляет запись в историю посещений.</p>`;
   const birthDate = student.birth_date ? ` · дата рождения: ${dateRu(student.birth_date)}` : '';
-  return layout({ title: student.full_name, user, body: `<section class="page-head"><div><h1>${html(student.full_name)}</h1><p>${typeRu(student.student_type)}${birthDate} · ${html(student.membership_name)} · ${statusRu(student.paid_status)} · остаток: ${student.remaining_visits ?? 0}</p></div><a class="button" href="/admin/students/${student.id}/edit">Редактировать</a></section><section class="grid two"><article class="card"><h2>Остаток посещений</h2>${remainingForm}<h2>История посещений</h2>${visits.length ? visitRows : '<p class="muted">Нет посещений.</p>'}</article><article class="card"><h2>История оплат</h2><form class="form compact" method="post" action="/admin/students/${student.id}/payments"><input name="amount" type="number" placeholder="Сумма" value="${student.membership_price ?? ''}" required><input name="method" placeholder="Способ" value="Online payment"><button>Добавить оплату</button></form>${payments.length ? payments.map((p) => `<p>${dateRu(p.paid_at)} — ${money(p.amount)} (${html(p.method)})${p.comment ? ` <span class="muted">· ${html(p.comment)}</span>` : ''}</p>`).join('') : '<p class="muted">Нет оплат.</p>'}</article></section>` });
+  const actions = `<div class="actions">
+    <a class="button" href="/admin/students/${student.id}/edit">Редактировать</a>
+    <form class="inline" method="post" action="/admin/students/${student.id}/delete" onsubmit="return confirm('Удалить учётную запись и карточку ученика вместе с абонементами и историей посещений и оплат?')">
+      <button class="action-btn danger">Удалить ученика</button>
+    </form>
+  </div>`;
+  return layout({ title: student.full_name, user, body: `<section class="page-head"><div><h1>${html(student.full_name)}</h1><p>${typeRu(student.student_type)}${birthDate} · ${html(student.membership_name)} · ${statusRu(student.paid_status)} · остаток: ${student.remaining_visits ?? 0}</p></div>${actions}</section><section class="grid two"><article class="card"><h2>Остаток посещений</h2>${remainingForm}<h2>История посещений</h2>${visits.length ? visitRows : '<p class="muted">Нет посещений.</p>'}</article><article class="card"><h2>История оплат</h2><form class="form compact" method="post" action="/admin/students/${student.id}/payments"><input name="amount" type="number" placeholder="Сумма" value="${student.membership_price ?? ''}" required><input name="method" placeholder="Способ" value="Online payment"><button>Добавить оплату</button></form>${payments.length ? payments.map((p) => `<p>${dateRu(p.paid_at)} — ${money(p.amount)} (${html(p.method)})${p.comment ? ` <span class="muted">· ${html(p.comment)}</span>` : ''}</p>`).join('') : '<p class="muted">Нет оплат.</p>'}</article></section>` });
 }
 
 export function subscriptionsPage({ user, subscriptions }) {

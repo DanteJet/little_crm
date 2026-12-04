@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { db, initDb } from './db.js';
 import { sendResponse } from './http-response.js';
 import { hashPassword, verifyPassword, parseCookies, sign, passwordStrengthError } from './security.js';
-import { addUtcDays, addClubMonths, clubMonthStartUtc, clubStartOfDayUtc, clubWallTimeToUtc, clubWeekStartUtc } from './timezone.js';
+import { addUtcDays, addClubMonths, clubMonthStartUtc, clubStartOfDayUtc, clubWallTimeToUtc, clubWeekStartUtc, formatClubDate } from './timezone.js';
 import { adminDashboard, adminUserForm, adminUsersPage, home, login, membershipTypeForm, membershipTypesPage, studentCabinet, studentDetails, studentPasswordForm, lessonForm, studentForm, studentsPage, subscriptionsPage, kupalaPromo } from './views.js';
 
 initDb();
@@ -28,7 +28,7 @@ async function multiBody(req) {
   for await (const chunk of req) chunks.push(chunk);
   const params = new URLSearchParams(Buffer.concat(chunks).toString());
   const result = Object.fromEntries(params);
-  result.student_ids = params.getAll('student_ids').map(Number).filter(Boolean);
+  result.student_ids = [...new Set(params.getAll('student_ids').map(Number))];
   return result;
 }
 function currentUser(req) {
@@ -68,10 +68,6 @@ function periodRange(view, date = new Date()) {
   const [weekStart, weekEnd] = weekBounds(start);
   return [weekStart.toISOString(), weekEnd.toISOString()];
 }
-function publicLessons() {
-  const [start, end] = monthRange();
-  return db.prepare(`SELECT l.*, COUNT(ls.student_id) AS count, group_concat(s.full_name, ', ') AS students FROM lessons l LEFT JOIN lesson_students ls ON ls.lesson_id=l.id LEFT JOIN students s ON s.id=ls.student_id WHERE l.starts_at>=? AND l.starts_at<? GROUP BY l.id ORDER BY l.starts_at`).all(start, end);
-}
 const allTypes = () => db.prepare('SELECT * FROM membership_types WHERE is_active=1 ORDER BY price, visits').all();
 const studentRows = () => db.prepare(`SELECT s.*, mt.name AS membership_name, sub.total_visits, sub.remaining_visits, sub.paid_status, (sub.total_visits - sub.remaining_visits) AS used_visits FROM students s LEFT JOIN membership_types mt ON mt.id=s.membership_type_id LEFT JOIN subscriptions sub ON sub.id=(SELECT id FROM subscriptions WHERE student_id=s.id ORDER BY created_at DESC, id DESC LIMIT 1) ORDER BY s.full_name`).all();
 function upcomingBirthdays() {
@@ -86,7 +82,27 @@ function upcomingBirthdays() {
 }
 function lessonRows(view, date = new Date()) {
   const [start, end] = periodRange(view, date);
-  return db.prepare(`SELECT l.*, COUNT(ls.student_id) AS count, group_concat(s.full_name, ', ') AS students FROM lessons l LEFT JOIN lesson_students ls ON ls.lesson_id=l.id LEFT JOIN students s ON s.id=ls.student_id WHERE l.starts_at>=? AND l.starts_at<? GROUP BY l.id ORDER BY l.starts_at`).all(start, end);
+  return db.prepare(`
+    SELECT l.*, COUNT(ls.student_id) + l.extra_participants AS count, group_concat(s.full_name, ', ') AS students
+    FROM lessons l
+    LEFT JOIN lesson_students ls ON ls.lesson_id=l.id
+    LEFT JOIN students s ON s.id=ls.student_id
+    WHERE l.starts_at>=? AND l.starts_at<?
+    GROUP BY l.id
+    ORDER BY l.starts_at
+  `).all(start, end);
+}
+function adminSchedule({ user, view, currentDate, lessonDraft, lessonError }) {
+  return adminDashboard({
+    user,
+    lessons: lessonRows(view, currentDate),
+    students: studentRows(),
+    birthdays: upcomingBirthdays(),
+    view,
+    currentDate,
+    lessonDraft,
+    lessonError,
+  });
 }
 function studentSummary(id) {
   return db.prepare(`SELECT s.*, mt.name AS membership_name, mt.price AS membership_price, sub.id AS subscription_id, sub.total_visits, sub.remaining_visits, sub.paid_status FROM students s LEFT JOIN membership_types mt ON mt.id=s.membership_type_id LEFT JOIN subscriptions sub ON sub.id=(SELECT id FROM subscriptions WHERE student_id=s.id ORDER BY created_at DESC, id DESC LIMIT 1) WHERE s.id=?`).get(id);
@@ -129,10 +145,6 @@ function deleteAdmin(adminId, currentAdminId) {
   return true;
 }
 
-function parseClubDateTimeLocal(value) {
-  return clubWallTimeToUtc(value);
-}
-
 function createSubscription(studentId, typeId, remainingVisits = null, paidStatus = 'unpaid') {
   const t = db.prepare('SELECT * FROM membership_types WHERE id=?').get(typeId);
   if (!t) return null;
@@ -165,33 +177,91 @@ function setManualRemainingVisits(studentId, value) {
     .run(totalVisits, remainingVisits, paidStatus, sub.id);
 }
 
-function addLesson(data) {
-  const insert = db.prepare('INSERT INTO lessons (starts_at, duration_minutes, comment) VALUES (?, ?, ?)');
-  const findExisting = db.prepare('SELECT id, comment FROM lessons WHERE starts_at=? ORDER BY id LIMIT 1');
-  const fillComment = db.prepare("UPDATE lessons SET comment=? WHERE id=? AND trim(COALESCE(comment, ''))=''");
-  const link = db.prepare('INSERT OR IGNORE INTO lesson_students (lesson_id, student_id) VALUES (?, ?)');
-  const starts = parseClubDateTimeLocal(data.starts_at);
-  const dates = [new Date(starts)];
-  if (data.repeat_month) {
-    let d = new Date(starts);
-    const end = addClubMonths(clubMonthStartUtc(starts), 1);
-    while (true) {
-      d = addUtcDays(d, 7);
-      if (d >= end) break;
-      dates.push(new Date(d));
-    }
+class LessonFormError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
   }
-  db.exec('BEGIN');
-  try {
-    for (const date of dates) {
-      const startsAt = date.toISOString();
-      const existing = findExisting.get(startsAt) || findExisting.get(startsAt.replace('.000Z', 'Z'));
-      const lessonId = existing?.id || insert.run(startsAt, Number(data.duration_minutes || 60), data.comment || '').lastInsertRowid;
-      if (existing && data.comment) fillComment.run(data.comment, lessonId);
-      for (const sid of data.student_ids) link.run(lessonId, sid);
+}
+
+function readLessonForm(data, previous) {
+  const start = clubWallTimeToUtc(data.starts_at);
+  if (!Number.isFinite(start.getTime())) throw new LessonFormError(400, 'Укажите дату и время занятия.');
+
+  const duration = Number(data.duration_minutes || 60);
+  const end = new Date(start.getTime() + duration * 60_000);
+  if (!Number.isSafeInteger(duration) || duration <= 0 || !Number.isFinite(end.getTime())) {
+    throw new LessonFormError(400, 'Укажите длительность занятия в целых минутах.');
+  }
+
+  const studentIds = data.student_ids;
+  const findStudent = db.prepare('SELECT id FROM students WHERE id=?');
+  if (studentIds.some((id) => !Number.isSafeInteger(id) || !findStudent.get(id))) {
+    throw new LessonFormError(400, 'Список учеников изменился. Проверьте выбранных участников.');
+  }
+
+  const total = data.participant_count
+    ? Number(data.participant_count)
+    : studentIds.length + (previous?.extra_participants ?? 0);
+  if (!Number.isSafeInteger(total) || total < studentIds.length) {
+    throw new LessonFormError(400, 'Укажите целое количество участников, равное числу выбранных учеников или больше.');
+  }
+
+  return {
+    start,
+    duration,
+    studentIds,
+    extraParticipants: total - studentIds.length,
+    isIndividual: data.is_individual === undefined ? (previous?.is_individual ?? 0) : Number(data.is_individual === '1'),
+    comment: data.comment || '',
+  };
+}
+
+function checkLessonTime(start, duration, isIndividual, lessonId = 0) {
+  const startsAt = start.getTime() / 1000;
+  const conflict = db.prepare(`
+    SELECT is_individual FROM lessons
+    WHERE id<>? AND (is_individual=1 OR ?=1)
+      AND unixepoch(starts_at, 'subsec') < ?
+      AND unixepoch(starts_at, 'subsec') + duration_minutes * 60 > ?
+    LIMIT 1
+  `).get(lessonId, isIndividual, startsAt + duration * 60, startsAt);
+  if (conflict) {
+    const time = formatClubDate('ru-RU', { dateStyle: 'short', timeStyle: 'short' }).format(start);
+    const otherLesson = conflict.is_individual ? 'индивидуальным занятием' : 'другим занятием';
+    throw new LessonFormError(409, `Время занятия ${time} пересекается с ${otherLesson}. Выберите свободный интервал.`);
+  }
+}
+
+function linkLessonStudents(lessonId, studentIds) {
+  const link = db.prepare('INSERT OR IGNORE INTO lesson_students (lesson_id, student_id) VALUES (?, ?)');
+  for (const id of studentIds) link.run(lessonId, id);
+}
+
+function addLesson(lesson, repeatMonth) {
+  const { start, duration, studentIds, extraParticipants, isIndividual, comment } = lesson;
+  const insert = db.prepare('INSERT INTO lessons (starts_at, duration_minutes, comment, extra_participants, is_individual) VALUES (?, ?, ?, ?, ?)');
+  const findExisting = db.prepare('SELECT id, duration_minutes, extra_participants FROM lessons WHERE starts_at=? AND is_individual=0 ORDER BY id LIMIT 1');
+  const fillComment = db.prepare("UPDATE lessons SET comment=? WHERE id=? AND trim(COALESCE(comment, ''))=''");
+  const dates = [start];
+  if (repeatMonth) {
+    const end = addClubMonths(clubMonthStartUtc(start), 1);
+    for (let date = addUtcDays(start, 7); date < end; date = addUtcDays(date, 7)) dates.push(date);
+  }
+
+  for (const date of dates) {
+    const startsAt = date.toISOString();
+    const existing = isIndividual ? null : findExisting.get(startsAt) || findExisting.get(startsAt.replace('.000Z', 'Z'));
+    checkLessonTime(date, existing?.duration_minutes ?? duration, isIndividual, existing?.id);
+    const lessonId = existing?.id ?? insert.run(startsAt, duration, comment, extraParticipants, isIndividual).lastInsertRowid;
+    if (existing) {
+      if (comment) fillComment.run(comment, lessonId);
+      if (extraParticipants > existing.extra_participants) {
+        db.prepare('UPDATE lessons SET extra_participants=? WHERE id=?').run(extraParticipants, lessonId);
+      }
     }
-    db.exec('COMMIT');
-  } catch (e) { db.exec('ROLLBACK'); throw e; }
+    linkLessonStudents(lessonId, studentIds);
+  }
 }
 function lessonDetails(id) {
   return db.prepare(`SELECT l.*, group_concat(ls.student_id, ',') AS student_ids
@@ -200,14 +270,29 @@ function lessonDetails(id) {
     WHERE l.id=?
     GROUP BY l.id`).get(id);
 }
-function updateLesson(id, data) {
-  db.exec('BEGIN');
+function updateLesson(id, lesson) {
+  const { start, duration, studentIds, extraParticipants, isIndividual, comment } = lesson;
+  checkLessonTime(start, duration, isIndividual, id);
+  db.prepare('UPDATE lessons SET starts_at=?, duration_minutes=?, comment=?, extra_participants=?, is_individual=? WHERE id=?')
+    .run(start.toISOString(), duration, comment, extraParticipants, isIndividual, id);
+
+  const selected = new Set(studentIds);
+  const unlink = db.prepare('DELETE FROM lesson_students WHERE lesson_id=? AND student_id=?');
+  const current = db.prepare('SELECT student_id FROM lesson_students WHERE lesson_id=?').all(id);
+  for (const { student_id } of current) {
+    if (!selected.has(student_id)) unlink.run(id, student_id);
+  }
+  linkLessonStudents(id, studentIds);
+}
+
+function saveLesson(data, id = null) {
+  db.exec('BEGIN IMMEDIATE');
   try {
-    db.prepare('UPDATE lessons SET starts_at=?, duration_minutes=?, comment=? WHERE id=?')
-      .run(parseClubDateTimeLocal(data.starts_at).toISOString(), Number(data.duration_minutes || 60), data.comment || '', id);
-    db.prepare('DELETE FROM lesson_students WHERE lesson_id=?').run(id);
-    const link = db.prepare('INSERT OR IGNORE INTO lesson_students (lesson_id, student_id) VALUES (?, ?)');
-    for (const sid of data.student_ids) link.run(id, sid);
+    const previous = id === null ? null : lessonDetails(id);
+    if (id !== null && !previous) throw new LessonFormError(404, 'Занятие удалено.');
+    const lesson = readLessonForm(data, previous);
+    if (previous) updateLesson(id, lesson);
+    else addLesson(lesson, data.repeat_month);
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
 }
@@ -269,7 +354,7 @@ async function handle(req, res) {
     res.writeHead(200, { 'Content-Type': types[extname(file).toLowerCase()] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff' });
     return res.end(readFileSync(file));
   }
-  if (req.method === 'GET' && url.pathname === '/') return send(res, 200, home({ user, publicLessons: publicLessons(), membershipTypes: allTypes() }));
+  if (req.method === 'GET' && url.pathname === '/') return send(res, 200, home({ user, publicLessons: lessonRows('month'), membershipTypes: allTypes() }));
   if (req.method === 'GET' && url.pathname === '/promo212026') return send(res, 200, kupalaPromo({ user }));
   if (req.method === 'GET' && url.pathname === '/login') return send(res, 200, login({}));
   if (req.method === 'POST' && url.pathname === '/login') {
@@ -285,14 +370,36 @@ async function handle(req, res) {
       const view = url.searchParams.get('view') === 'month' ? 'month' : 'week';
       const requestedDate = url.searchParams.get('date');
       const currentDate = requestedDate ? clubWallTimeToUtc(`${requestedDate}T12:00`) : new Date();
-      return send(res, 200, adminDashboard({ user, lessons: lessonRows(view, currentDate), students: studentRows(), birthdays: upcomingBirthdays(), view, currentDate }));
+      return send(res, 200, adminSchedule({ user, view, currentDate }));
     }
-    if (req.method === 'POST' && url.pathname === '/admin/lessons') { const form = await multiBody(req); addLesson(form); return redirect(res, `/admin?view=${form.repeat_month ? 'month' : 'week'}`); }
+    if (req.method === 'POST' && url.pathname === '/admin/lessons') {
+      const form = await multiBody(req);
+      const view = form.repeat_month ? 'month' : 'week';
+      try {
+        saveLesson(form);
+      } catch (error) {
+        if (!(error instanceof LessonFormError)) throw error;
+        const start = clubWallTimeToUtc(form.starts_at);
+        const currentDate = Number.isFinite(start.getTime()) ? start : new Date();
+        return send(res, error.status, adminSchedule({ user, view, currentDate, lessonDraft: form, lessonError: error.message }));
+      }
+      return redirect(res, `/admin?view=${view}`);
+    }
     const lessonMatch = url.pathname.match(/^\/admin\/lessons\/(\d+)\/(edit|delete)$/);
     if (lessonMatch) {
       const lessonId = Number(lessonMatch[1]); const action = lessonMatch[2];
       if (req.method === 'GET' && action === 'edit') { const lesson = lessonDetails(lessonId); if (!lesson) return notFound(res); return send(res, 200, lessonForm({ user, lesson, students: studentRows() })); }
-      if (req.method === 'POST' && action === 'edit') { const form = await multiBody(req); updateLesson(lessonId, form); return redirect(res, '/admin?view=month'); }
+      if (req.method === 'POST' && action === 'edit') {
+        const form = await multiBody(req);
+        try {
+          saveLesson(form, lessonId);
+        } catch (error) {
+          if (!(error instanceof LessonFormError)) throw error;
+          if (error.status === 404) return notFound(res);
+          return send(res, error.status, lessonForm({ user, lesson: { id: lessonId }, students: studentRows(), draft: form, error: error.message }));
+        }
+        return redirect(res, '/admin?view=month');
+      }
       if (req.method === 'POST' && action === 'delete') { deleteLesson(lessonId); return redirect(res, '/admin?view=month'); }
     }
     if (req.method === 'GET' && url.pathname === '/admin/admins') return send(res, 200, adminUsersPage({ user, admins: db.prepare("SELECT id, login, full_name, created_at FROM users WHERE role='admin' ORDER BY created_at DESC").all() }));
@@ -322,11 +429,17 @@ async function handle(req, res) {
       const attendanceId = Number(attendanceCancelMatch[2]);
       if (req.method === 'POST') { cancelAttendance(id, attendanceId); return redirect(res, `/admin/students/${id}`); }
     }
-    const m = url.pathname.match(/^\/admin\/students\/(\d+)(?:\/(edit|attendance|payment-status|payments|remaining))?$/);
+    const m = url.pathname.match(/^\/admin\/students\/(\d+)(?:\/(edit|delete|attendance|payment-status|payments|remaining))?$/);
     if (m) {
       const id = Number(m[1]); const action = m[2];
-      if (req.method === 'GET' && !action) return send(res, 200, studentDetails({ user, student: studentSummary(id), visits: db.prepare(`SELECT al.*, COALESCE(NULLIF(u.full_name, ''), u.login) AS admin_name FROM attendance_log al LEFT JOIN users u ON u.id=al.admin_user_id WHERE al.student_id=? ORDER BY al.happened_at DESC`).all(id), payments: db.prepare('SELECT * FROM payments WHERE student_id=? ORDER BY paid_at DESC').all(id) }));
-      if (req.method === 'GET' && action === 'edit') return send(res, 200, studentForm({ user, types: allTypes(), student: studentSummary(id) }));
+      if (req.method === 'POST' && action === 'delete') {
+        const result = db.prepare("DELETE FROM users WHERE role='student' AND id=(SELECT user_id FROM students WHERE id=?)").run(id);
+        return result.changes ? redirect(res, '/admin/students') : notFound(res);
+      }
+      const student = studentSummary(id);
+      if (!student) return notFound(res);
+      if (req.method === 'GET' && !action) return send(res, 200, studentDetails({ user, student, visits: db.prepare(`SELECT al.*, COALESCE(NULLIF(u.full_name, ''), u.login) AS admin_name FROM attendance_log al LEFT JOIN users u ON u.id=al.admin_user_id WHERE al.student_id=? ORDER BY al.happened_at DESC`).all(id), payments: db.prepare('SELECT * FROM payments WHERE student_id=? ORDER BY paid_at DESC').all(id) }));
+      if (req.method === 'GET' && action === 'edit') return send(res, 200, studentForm({ user, types: allTypes(), student }));
       if (req.method === 'POST' && action === 'edit') { const f = await body(req); db.prepare('UPDATE students SET full_name=?, birth_date=?, student_type=?, membership_type_id=?, comment=?, consent_received=? WHERE id=?').run(f.full_name, f.birth_date, f.student_type, Number(f.membership_type_id), f.comment || '', f.consent_received ? 1 : 0, id); return redirect(res, `/admin/students/${id}`); }
       if (req.method === 'POST' && action === 'attendance') { markAttendance(id, null, user); return redirect(res, '/admin/students'); }
       if (req.method === 'POST' && action === 'remaining') { const f = await body(req); setManualRemainingVisits(id, f.remaining_visits); return redirect(res, `/admin/students/${id}`); }
@@ -370,7 +483,7 @@ async function handle(req, res) {
     if (user.must_change_password) return redirect(res, '/student/change-password');
     const student = db.prepare('SELECT id FROM students WHERE user_id=?').get(user.id);
     const summary = studentSummary(student.id);
-    const allLessons = publicLessons();
+    const allLessons = lessonRows('month');
     const myLessons = db.prepare("SELECT l.*, ls.status, 1 AS count, s.full_name AS students FROM lessons l JOIN lesson_students ls ON ls.lesson_id=l.id JOIN students s ON s.id=ls.student_id WHERE ls.student_id=? ORDER BY l.starts_at").all(student.id);
     const payments = db.prepare('SELECT * FROM payments WHERE student_id=? ORDER BY paid_at DESC').all(student.id);
     const section = url.pathname === '/student/schedule' ? 'schedule' : url.pathname === '/student/payments' ? 'payments' : 'overview';

@@ -57,7 +57,9 @@ export function migrate() {
       starts_at TEXT NOT NULL,
       duration_minutes INTEGER NOT NULL DEFAULT 60,
       title TEXT NOT NULL DEFAULT 'Тренировка',
-      comment TEXT DEFAULT ''
+      comment TEXT DEFAULT '',
+      extra_participants INTEGER NOT NULL DEFAULT 0 CHECK (extra_participants >= 0),
+      is_individual INTEGER NOT NULL DEFAULT 0 CHECK (is_individual IN (0, 1))
     );
     CREATE TABLE IF NOT EXISTS lesson_students (
       lesson_id INTEGER NOT NULL REFERENCES lessons(id) ON DELETE CASCADE,
@@ -95,6 +97,12 @@ export function migrate() {
   }
   if (!hasColumn('attendance_log', 'admin_user_id')) {
     db.exec('ALTER TABLE attendance_log ADD COLUMN admin_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL');
+  }
+  if (!hasColumn('lessons', 'extra_participants')) {
+    db.exec('ALTER TABLE lessons ADD COLUMN extra_participants INTEGER NOT NULL DEFAULT 0 CHECK (extra_participants >= 0)');
+  }
+  if (!hasColumn('lessons', 'is_individual')) {
+    db.exec('ALTER TABLE lessons ADD COLUMN is_individual INTEGER NOT NULL DEFAULT 0 CHECK (is_individual IN (0, 1))');
   }
 
   // Index the hot paths used by the schedule and student pages. Existing
