@@ -7,6 +7,25 @@ import { tmpdir } from 'node:os';
 process.env.DB_PATH = join(mkdtempSync(join(tmpdir(), 'little-crm-test-')), 'crm.sqlite');
 const { db, migrate, seed } = await import('../src/db.js');
 
+test('migration keeps lessons from before participant counts and individual bookings', () => {
+  db.exec(`
+    CREATE TABLE lessons (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      starts_at TEXT NOT NULL,
+      duration_minutes INTEGER NOT NULL DEFAULT 60,
+      title TEXT NOT NULL DEFAULT 'Тренировка',
+      comment TEXT DEFAULT ''
+    );
+    INSERT INTO lessons (starts_at, comment) VALUES ('2026-06-15T15:00:00Z', 'Старое занятие');
+  `);
+
+  migrate();
+  const lesson = db.prepare('SELECT * FROM lessons WHERE id=1').get();
+  assert.equal(lesson.comment, 'Старое занятие');
+  assert.equal(lesson.extra_participants, 0);
+  assert.equal(lesson.is_individual, 0);
+});
+
 test('database migration creates seeded admin and membership types', () => {
   migrate();
   seed();
