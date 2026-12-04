@@ -108,16 +108,16 @@ export function home({ user, publicLessons, membershipTypes: _membershipTypes })
   const accountLabel = user ? 'Открыть личный кабинет' : 'Войти в личный кабинет';
 
   const services = [
-    ['Разовое занятие', 'Познакомьтесь со стрельбой из лука', '800 ₽'],
-    ['Индивидуальное занятие', 'Быстрый прогресс и полное погружение', '1 400 ₽'],
-    ['Абонемент 8 занятий/месяц', 'Идеален для регулярных тренировок', '5 000 ₽'],
+    ['Разовое занятие', 'Познакомьтесь со стрельбой из лука', '1000 ₽'],
+    ['Индивидуальное занятие', 'Быстрый прогресс и полное погружение', '1 800 ₽'],
+    ['Абонемент 8 занятий/месяц', 'Идеален для регулярных тренировок', '6 800 ₽'],
     ['Абонемент 12/16 занятий в месяц', 'Для самых целеустремленных лучников!', 'индивидуально'],
     ['Приведи друга', 'Заинтересуй друга стрельбой из лука и получите скидку на абонементы', '30 %'],
-    ['Семейное посещение (до 4 чел)', 'Проведите полезно время всей семьей', '2 500 ₽'],
-    ['Метание ножей', 'Попробуйте себя в метании ножей!', '1 400 ₽'],
-    ['Стрельба из пневматики', 'Поразите всех зверей на стенде - безопасный вариант охоты', '1 400 ₽'],
-    ['Комбо-набор', 'Стрельба из лука, винтовок, метание ножей - отличный вариант попробовать все!', '1 600 ₽'],
-    ['Выездные мероприятия', 'Устроим вам мастер-класс или организуем место для стрельбы под ваше мероприятие!', 'от 5 000 ₽'],
+    ['Семейное посещение (до 4 чел)', 'Проведите полезно время всей семьей', '3 200 ₽'],
+    ['Метание ножей', 'Попробуйте себя в метании ножей!', '1 700 ₽'],
+    ['Стрельба из пневматики', 'Поразите всех зверей на стенде - безопасный вариант охоты', '1 700 ₽'],
+    ['Комбо-набор', 'Стрельба из лука, винтовок, метание ножей - отличный вариант попробовать все!', '2 200 ₽'],
+    ['Выездные мероприятия', 'Устроим вам мастер-класс или организуем место для стрельбы под ваше мероприятие!', 'от 7 000 ₽'],
   ];
 
 
@@ -187,6 +187,10 @@ export function home({ user, publicLessons, membershipTypes: _membershipTypes })
         </article>
       </section>
 
+   
+      <iframe id="big_light_70000001081567228" frameborder="0" width="100%" height="824px" sandbox="allow-modals allow-forms allow-scripts allow-same-origin allow-popups allow-top-navigation-by-user-activation"></iframe><script type="text/javascript">((r,u)=>{const l=document.getElementById(r);l.contentWindow.document.open(),l.contentWindow.document.write(decodeURIComponent(escape(atob(u)))),l.contentWindow.document.close()})("big_light_70000001081567228", "PGhlYWQ+PHNjcmlwdCB0eXBlPSJ0ZXh0L2phdmFzY3JpcHQiPgogICAgd2luZG93Ll9fc2l6ZV9fPSdiaWcnOwogICAgd2luZG93Ll9fdGhlbWVfXz0nbGlnaHQnOwogICAgd2luZG93Ll9fYnJhbmNoSWRfXz0nNzAwMDAwMDEwODE1NjcyMjgnCiAgICB3aW5kb3cuX19vcmdJZF9fPSc3MDAwMDAwMTA4MTU2NzIyNycKICAgPC9zY3JpcHQ+PHNjcmlwdCBjcm9zc29yaWdpbj0iYW5vbnltb3VzIiB0eXBlPSJtb2R1bGUiIHNyYz0iaHR0cHM6Ly9kaXNrLjJnaXMuY29tL3dpZGdldC1jb25zdHJ1Y3Rvci9hc3NldHMvaWZyYW1lLmpzIj48L3NjcmlwdD48bGluayByZWw9Im1vZHVsZXByZWxvYWQiIGNyb3Nzb3JpZ2luPSJhbm9ueW1vdXMiIGhyZWY9Imh0dHBzOi8vZGlzay4yZ2lzLmNvbS93aWRnZXQtY29uc3RydWN0b3IvYXNzZXRzL2RlZmF1bHRzLmpzIj48bGluayByZWw9InN0eWxlc2hlZXQiIGNyb3Nzb3JpZ2luPSJhbm9ueW1vdXMiIGhyZWY9Imh0dHBzOi8vZGlzay4yZ2lzLmNvbS93aWRnZXQtY29uc3RydWN0b3IvYXNzZXRzL2RlZmF1bHRzLmNzcyI+PC9oZWFkPjxib2R5PjxkaXYgaWQ9ImlmcmFtZSI+PC9kaXY+PC9ib2R5Pg==")</script>
+
+
       <section class="card photo-slider-section">
         <div class="section-head">
           <p class="eyebrow">Атмосфера клуба</p>
@@ -198,6 +202,8 @@ export function home({ user, publicLessons, membershipTypes: _membershipTypes })
           <figure class="photo-slide slide-three"><figcaption>Тёплая атмосфера</figcaption></figure>
           <figure class="photo-slide slide-four"><figcaption>Практика и уверенность на рубеже</figcaption></figure>
           <figure class="photo-slide slide-five"><figcaption>Фестивали на свежем воздухе</figcaption></figure>
+          <figure class="photo-slide slide-six"><figcaption>Спортивные соревнования</figcaption></figure>
+
         </div>
       </section>
 
